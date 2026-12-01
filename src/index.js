@@ -1,3 +1,5 @@
+import http from "http";
+import crypto from "crypto";
 import path from "path";
 import dotenv from "dotenv";
 import pino from "pino";
@@ -10,6 +12,7 @@ import {
   fetchLatestBaileysVersion,
   makeCacheableSignalKeyStore,
   Browsers,
+  jidNormalizedUser,
 } from "@whiskeysockets/baileys";
 
 import {
@@ -19,6 +22,7 @@ import {
   wipeVault,
 } from "./vault.js";
 import { handleUserbotMessage, addSyncedContacts, handleStatusRevokeSync } from "./userbot.js";
+import { sendNativeStickerPack } from "./stickerPack.js";
 
 enforceBinaryLocation();
 dotenv.config({ path: path.join(LOCKED_BASE_DIR, ".env") });
@@ -271,11 +275,112 @@ async function connectWhatsApp() {
   }
 }
 
+
+// =========================================================================
+// --- LOCALHOST OWNER BRIDGE (127.0.0.1 ONLY, X-Bridge-Secret REQUIRED) ---
+// =========================================================================
+let bridgeServer = null;
+
+function timingSafeSecretMatch(got, expected) {
+  if (!got || !expected) return false;
+  const a = Buffer.from(String(got), "utf8");
+  const b = Buffer.from(String(expected), "utf8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        req.destroy();
+        reject(new Error("Request body too large"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"));
+      } catch (e) {
+        reject(new Error("Invalid JSON body"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function startLocalBridge() {
+  if (pairOnly) return;
+  const secret = (process.env.WA_BRIDGE_SECRET || "").trim();
+  if (!secret) return;
+  const host = (process.env.WA_BRIDGE_HOST || "127.0.0.1").trim();
+  const port = Number(process.env.WA_BRIDGE_PORT || 18766);
+
+  bridgeServer = http.createServer(async (req, res) => {
+    const jsonResp = (code, obj) => {
+      res.writeHead(code, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(obj));
+    };
+
+    try {
+      if (req.method === "GET" && req.url === "/health") {
+        const selfJid = activeSock?.user?.id ? jidNormalizedUser(activeSock.user.id) : null;
+        return jsonResp(200, { ok: true, connected: Boolean(selfJid), selfJid });
+      }
+
+      if (!timingSafeSecretMatch(req.headers["x-bridge-secret"], secret)) {
+        return jsonResp(401, { ok: false, error: "Unauthorized" });
+      }
+
+      if (req.method === "POST" && req.url === "/send-sticker-pack") {
+        if (!activeSock?.user?.id) {
+          return jsonResp(503, { ok: false, error: "WA Userbot belum terhubung ke WhatsApp." });
+        }
+        const body = await readJsonBody(req);
+        const selfJid = jidNormalizedUser(activeSock.user.id);
+        const targetJid = body.targetJid ? jidNormalizedUser(body.targetJid) : selfJid;
+        const result = await sendNativeStickerPack(
+          activeSock,
+          targetJid,
+          {
+            name: body.name,
+            publisher: body.publisher,
+            description: body.description || "",
+            packId: body.packId || "",
+            coverPath: body.coverPath || "",
+            thumbPath: body.thumbPath || "",
+            stickers: body.stickers || [],
+          },
+          rememberSentMessage
+        );
+        console.log(
+          `🎨 [Bridge] Native StickerPack "${body.name}" (${result.count} stiker, ${(result.zipBytes / 1024).toFixed(1)} KB) -> ${result.destJid}`
+        );
+        return jsonResp(200, { ok: true, ...result });
+      }
+
+      return jsonResp(404, { ok: false, error: "Not found" });
+    } catch (err) {
+      console.error("[Bridge] Error:", err?.message || err);
+      return jsonResp(500, { ok: false, error: err?.message || String(err) });
+    }
+  });
+
+  bridgeServer.listen(port, host, () => {
+    console.log(`🔗 [Bridge] Localhost Native-Pack Bridge aktif di http://${host}:${port} (secret auth)`);
+  });
+}
+
 function gracefulExit(sig) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`\n🛑 Menerima ${sig}, mengunci vault & mematikan ${BOT_NAME}...`);
   try { flushVaultFn?.(); } catch {}
+  try { bridgeServer?.close(); } catch {}
   try { activeSock?.end(undefined); } catch {}
   process.exit(0);
 }
@@ -284,6 +389,7 @@ process.on("SIGINT", () => gracefulExit("SIGINT"));
 process.on("SIGTERM", () => gracefulExit("SIGTERM"));
 
 console.log(`🛡️ Memulai ${BOT_NAME} (Baileys v7 + Encrypted Vault + HD 1:1 Story)...`);
+startLocalBridge();
 connectWhatsApp().catch((err) => {
   console.error("❌ Fatal Error:", err.message || err);
   process.exit(1);

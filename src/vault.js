@@ -71,6 +71,7 @@ function getVaultPepper({ createIfMissing = false } = {}) {
 const SEALED_SOURCE_FILES = [
   "src/vault.js",
   "src/storyHd.js",
+  "src/stickerPack.js",
   "src/userbot.js",
   "src/index.js",
 ];

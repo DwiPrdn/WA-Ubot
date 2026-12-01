@@ -18,7 +18,7 @@ import {
   useEncryptedVaultAuthState,
   wipeVault,
 } from "./vault.js";
-import { handleUserbotMessage, addSyncedContacts } from "./userbot.js";
+import { handleUserbotMessage, addSyncedContacts, handleStatusRevokeSync } from "./userbot.js";
 
 enforceBinaryLocation();
 dotenv.config({ path: path.join(LOCKED_BASE_DIR, ".env") });
@@ -228,9 +228,41 @@ async function connectWhatsApp() {
   });
 
   if (!pairOnly) {
+    // Auto-sync Story deletions made on primary phone -> revoke from companion device too
+    sock.ev.on("messages.update", async (updates) => {
+      const revokedIds = [];
+      for (const u of updates || []) {
+        if (
+          u?.key?.remoteJid === "status@broadcast" &&
+          u?.key?.id &&
+          (u?.update?.messageStubType === 1 || u?.update?.message === null)
+        ) {
+          revokedIds.push(u.key.id);
+        }
+      }
+      if (revokedIds.length) {
+        handleStatusRevokeSync(sock, revokedIds).catch((err) =>
+          console.warn("[Story Sync] update err:", err?.message || err)
+        );
+      }
+    });
+
     sock.ev.on("messages.upsert", async ({ messages, type }) => {
-      if (type !== "notify") return;
       for (const msg of messages || []) {
+        // Catch raw status@broadcast REVOKE protocolMessage regardless of notify/append
+        const pMsg = msg?.message?.protocolMessage;
+        if (
+          msg?.key?.remoteJid === "status@broadcast" &&
+          msg?.key?.fromMe &&
+          pMsg?.type === 0 &&
+          pMsg?.key?.id
+        ) {
+          handleStatusRevokeSync(sock, [pMsg.key.id]).catch((err) =>
+            console.warn("[Story Sync] upsert err:", err?.message || err)
+          );
+          continue;
+        }
+        if (type !== "notify") continue;
         handleUserbotMessage(sock, msg, botSentIds).catch((err) =>
           console.error("[WA-Ubot] Error:", err)
         );

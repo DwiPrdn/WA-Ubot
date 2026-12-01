@@ -11,6 +11,7 @@ import {
   prepareHdStoryVideos,
   prepareHdStoryImage,
   publishHdStory,
+  revokeHdStory,
   STORY_MAX_SLIDE_SEC,
 } from "./storyHd.js";
 
@@ -68,6 +69,83 @@ const cfg = loadJson("config.json", {
 const pmWhitelist = new Set(loadJson("pm_whitelist.json", []));
 const spamTracker = loadJson("spam_tracker.json", {});
 const syncedContacts = new Set(loadJson("contacts.json", []));
+const STORY_TTL_MS = 24 * 60 * 60 * 1000;
+let recentStories = loadJson("recent_stories.json", []);
+const selfRevokedStoryIds = new Set();
+
+function pruneRecentStories() {
+  const now = Date.now();
+  const before = recentStories.length;
+  recentStories = (recentStories || [])
+    .filter((s) => s && Array.isArray(s.keys) && s.keys.length > 0 && now - (s.createdAt || 0) < STORY_TTL_MS)
+    .slice(-40);
+  if (recentStories.length !== before) saveJson("recent_stories.json", recentStories);
+}
+pruneRecentStories();
+
+function recordPublishedStory({ keys = [], recipients = [], summaryMsgId = "", caption = "", label = "" }) {
+  const cleanKeys = keys
+    .filter((k) => k?.id)
+    .map((k) => ({
+      remoteJid: "status@broadcast",
+      fromMe: true,
+      id: k.id,
+      participant: k.participant || undefined,
+    }));
+  if (!cleanKeys.length) return;
+  pruneRecentStories();
+  recentStories.push({
+    id: cleanKeys[0].id,
+    keys: cleanKeys,
+    recipients: Array.from(new Set(recipients.filter((j) => typeof j === "string" && j.endsWith("@s.whatsapp.net")))),
+    summaryMsgId: summaryMsgId || "",
+    caption: String(caption || "").slice(0, 80),
+    label: String(label || "").slice(0, 80),
+    createdAt: Date.now(),
+  });
+  saveJson("recent_stories.json", recentStories);
+}
+
+/**
+ * Auto-sync when user deletes a ubot-uploaded Story from primary phone:
+ * Mirrors the REVOKE from this companion device across the exact original statusJidList
+ * so recipients & other accounts also remove the Story cleanly.
+ */
+export async function handleStatusRevokeSync(sock, revokedIds = []) {
+  pruneRecentStories();
+  if (!revokedIds.length || !recentStories.length) return;
+  let changed = false;
+
+  for (const rid of revokedIds) {
+    if (!rid || selfRevokedStoryIds.has(rid)) continue;
+    const entry = recentStories.find((s) => s.keys.some((k) => k.id === rid));
+    if (!entry) continue;
+
+    selfRevokedStoryIds.add(rid);
+    if (selfRevokedStoryIds.size > 300) {
+      const first = selfRevokedStoryIds.values().next().value;
+      if (first) selfRevokedStoryIds.delete(first);
+    }
+
+    const targetKey = entry.keys.find((k) => k.id === rid);
+    try {
+      const r = await revokeHdStory(sock, [targetKey], entry.recipients);
+      console.log(
+        `🗑️ [Story Sync] Hapus SW dari HP (${rid}) -> auto-revoke dari ubot ke ${r.recipientsCount} kontak selesai!`
+      );
+    } catch (err) {
+      console.warn(`[Story Sync] Gagal auto-revoke ${rid}:`, err?.message || err);
+    }
+
+    entry.keys = entry.keys.filter((k) => k.id !== rid);
+    changed = true;
+  }
+
+  if (changed) {
+    recentStories = recentStories.filter((s) => s.keys.length > 0);
+    saveJson("recent_stories.json", recentStories);
+  }
+}
 
 export function addSyncedContacts(jids = []) {
   let added = 0;
@@ -483,6 +561,8 @@ async function uploadStoryItems(sock, jid, msg, items, { caption = "", sourceLab
 
   let totalSlides = 0;
   let recCount = recipients.length;
+  let actualRecipients = recipients;
+  const allKeys = [];
   const details = [];
 
   for (let idx = 0; idx < items.length; idx++) {
@@ -513,6 +593,8 @@ async function uploadStoryItems(sock, jid, msg, items, { caption = "", sourceLab
       });
       totalSlides += res.count;
       recCount = res.recipientsCount;
+      if (Array.isArray(res.recipients)) actualRecipients = res.recipients;
+      if (Array.isArray(res.keys)) allKeys.push(...res.keys);
       const s0 = prep.slides[0];
       details.push(`🎬 \`${s0.width}×${s0.height}@${s0.fps || "?"}fps\` • \`${s0.sizeStr}\` (${prep.modeLabel})`);
     } else if (it.kind === "image") {
@@ -525,6 +607,8 @@ async function uploadStoryItems(sock, jid, msg, items, { caption = "", sourceLab
       });
       totalSlides += res.count;
       recCount = res.recipientsCount;
+      if (Array.isArray(res.recipients)) actualRecipients = res.recipients;
+      if (Array.isArray(res.keys)) allKeys.push(...res.keys);
       details.push(`🖼️ \`${prep.sizeStr}\` (${prep.modeLabel})`);
     }
 
@@ -543,7 +627,16 @@ async function uploadStoryItems(sock, jid, msg, items, { caption = "", sourceLab
         ? `\n• *Sumber:* ${sourceLabel}`
         : "");
 
-  await sock.sendMessage(jid, { text: summary, edit: statusMsg.key });
+  const summaryWithHint =
+    summary + `\n\n_🗑️ Hapus SW ini di semua perangkat: reply pesan ini dengan \`.swrm\` atau \`.del\`_`;
+  await sock.sendMessage(jid, { text: summaryWithHint, edit: statusMsg.key });
+  recordPublishedStory({
+    keys: allKeys,
+    recipients: actualRecipients,
+    summaryMsgId: statusMsg?.key?.id || "",
+    caption,
+    label: details[0] || `${totalSlides} slide`,
+  });
 }
 
 const HELP_TEXT =
@@ -555,7 +648,8 @@ const HELP_TEXT =
   `  _🔗 Link 13 Platform: \`.sw <link TikTok/IG/YT/X/dll> [4k|1080p] [caption]\` (kalau multi-media, muncul menu pilih slide!)_\n` +
   `• \`.swlist\` — Lihat jumlah kontak penerima Story & mode saat ini\n` +
   `• \`.swmode all|custom\` — Pilih penerima semua kontak / daftar khusus\n` +
-  `• \`.swadd 628xxx\` • \`.swdel 628xxx\` — Tambah/hapus penerima Story khusus\n\n` +
+  `• \`.swadd 628xxx\` • \`.swdel 628xxx\` — Tambah/hapus penerima Story khusus\n` +
+  `• \`.swrm [list|all|<no>]\` — Hapus Story aktif dari semua perangkat & kontak (atau reply \`.del\` pada status)\n\n` +
   `💤 *AFK & PM GUARD*\n` +
   `• \`.afk [alasan]\` — Mode AFK (otomatis mati saat kamu kirim pesan)\n` +
   `• \`.afkcd <detik>\` — Atur jeda balasan AFK di DM (default 15s, \`0\` = balas tiap pesan)\n` +
@@ -805,6 +899,64 @@ export async function handleUserbotMessage(sock, msg, botSentIds) {
       );
     }
 
+    if (cmd === "swrm" || cmd === "swrevoke") {
+      pruneRecentStories();
+      if (!recentStories.length) {
+        return reply("ℹ️ Belum ada Story aktif (<24 jam) yang tercatat dari `.sw`.");
+      }
+
+      const sub = arg.toLowerCase();
+      if (sub === "list") {
+        const lines = [`🗑️ *Daftar Story Aktif dari Ubot (${recentStories.length}):*`, ""];
+        recentStories.forEach((s, idx) => {
+          const age = fmtDur((Date.now() - s.createdAt) / 1000);
+          const cap = s.caption ? ` — "${s.caption}"` : "";
+          lines.push(`*${idx + 1}.* ${s.keys.length} slide (${age} lalu)${cap}`);
+        });
+        lines.push("", "_Hapus: `.swrm <nomor>`, `.swrm` (terakhir), atau `.swrm all`_");
+        return reply(lines.join("\n"));
+      }
+
+      let targets = [];
+      if (sub === "all" || sub === "semua") {
+        targets = [...recentStories];
+      } else if (ctx?.stanzaId && !sub) {
+        const byReply = recentStories.find((s) => s.summaryMsgId === ctx.stanzaId);
+        if (byReply) targets = [byReply];
+      }
+
+      if (!targets.length) {
+        if (/^\d+$/.test(sub)) {
+          const idx = parseInt(sub, 10) - 1;
+          if (idx < 0 || idx >= recentStories.length) {
+            return reply(`⚠️ Nomor tidak valid. Cek \`.swrm list\` (1–${recentStories.length}).`);
+          }
+          targets = [recentStories[idx]];
+        } else if (!sub) {
+          targets = [recentStories[recentStories.length - 1]];
+        } else {
+          return reply("ℹ️ Pakai `.swrm` (hapus terakhir), `.swrm list`, `.swrm <nomor>`, atau `.swrm all`.");
+        }
+      }
+
+      let totalRevoked = 0;
+      let maxRecs = 0;
+      const targetIds = new Set();
+      for (const entry of targets) {
+        for (const k of entry.keys) selfRevokedStoryIds.add(k.id);
+        const r = await revokeHdStory(sock, entry.keys, entry.recipients);
+        totalRevoked += r.revoked;
+        maxRecs = Math.max(maxRecs, r.recipientsCount);
+        targetIds.add(entry.id);
+      }
+
+      recentStories = recentStories.filter((s) => !targetIds.has(s.id));
+      saveJson("recent_stories.json", recentStories);
+      return reply(
+        `🗑️ *Story berhasil dihapus (Revoke)!*\n• *Slide dihapus:* ${totalRevoked}\n• *Broadcast revoke ke:* ${maxRecs} kontak + perangkat utama`
+      );
+    }
+
     if (cmd === "sw" || cmd === "story") {
       const workDir = path.join(TMP_DIR, `story_${Date.now()}_${Math.floor(Math.random() * 1e4)}`);
       fs.mkdirSync(workDir, { recursive: true, mode: 0o700 });
@@ -864,7 +1016,17 @@ export async function handleUserbotMessage(sock, msg, botSentIds) {
               text: arg,
               statusJidList: recipients,
             });
-            return reply(`✅ *Story Teks terkirim!* (Penerima: ${res.recipientsCount} kontak)`);
+            const sentSummary = await reply(
+              `✅ *Story Teks terkirim!* (Penerima: ${res.recipientsCount} kontak)\n_🗑️ Hapus SW: reply pesan ini dengan \`.swrm\` atau \`.del\`_`
+            );
+            recordPublishedStory({
+              keys: res.keys || [],
+              recipients: res.recipients || recipients,
+              summaryMsgId: sentSummary?.key?.id || "",
+              caption: arg,
+              label: "📝 Story Teks",
+            });
+            return sentSummary;
           }
         }
 
@@ -1099,6 +1261,19 @@ export async function handleUserbotMessage(sock, msg, botSentIds) {
 
     if (cmd === "del") {
       if (ctx?.stanzaId) {
+        // If replying .del to a published Story summary, revoke that Story on status@broadcast too!
+        pruneRecentStories();
+        const storyEntry = recentStories.find((s) => s.summaryMsgId === ctx.stanzaId);
+        if (storyEntry) {
+          try {
+            for (const k of storyEntry.keys) selfRevokedStoryIds.add(k.id);
+            await revokeHdStory(sock, storyEntry.keys, storyEntry.recipients);
+            recentStories = recentStories.filter((s) => s.id !== storyEntry.id);
+            saveJson("recent_stories.json", recentStories);
+          } catch (e) {
+            console.warn("[Story .del revoke] err:", e?.message || e);
+          }
+        }
         try {
           await sock.sendMessage(jid, {
             delete: {

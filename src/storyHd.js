@@ -507,7 +507,7 @@ export async function publishHdStory(
       { text },
       { ...sendOpts, backgroundColor: bgColor, font: 2 }
     );
-    return { count: 1, recipientsCount: recipients.length, keys: [sent?.key].filter(Boolean) };
+    return { count: 1, recipientsCount: recipients.length, recipients, keys: [sent?.key].filter(Boolean) };
   }
 
   if (kind === "image") {
@@ -519,7 +519,7 @@ export async function publishHdStory(
       },
       sendOpts
     );
-    return { count: 1, recipientsCount: recipients.length, keys: [sent?.key].filter(Boolean) };
+    return { count: 1, recipientsCount: recipients.length, recipients, keys: [sent?.key].filter(Boolean) };
   }
 
   if (kind === "video") {
@@ -590,8 +590,48 @@ export async function publishHdStory(
         await new Promise((r) => setTimeout(r, 1500));
       }
     }
-    return { count: slides.length, recipientsCount: recipients.length, keys };
+    return { count: slides.length, recipientsCount: recipients.length, recipients, keys };
   }
 
   throw new Error(`Tipe story tidak didukung: ${kind}`);
+}
+
+/**
+ * Revoke (delete for everyone) one or more Story slides on `status@broadcast`
+ * from this companion device using the exact original key & statusJidList.
+ */
+export async function revokeHdStory(sock, keys = [], statusJidList = []) {
+  const selfJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : "";
+  const audienceSet = new Set();
+  if (selfJid && selfJid.endsWith("@s.whatsapp.net")) {
+    audienceSet.add(selfJid);
+  }
+  for (const j of statusJidList) {
+    if (typeof j === "string" && j.endsWith("@s.whatsapp.net")) {
+      audienceSet.add(jidNormalizedUser(j));
+    }
+  }
+  const recipients = Array.from(audienceSet);
+
+  let revoked = 0;
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (!k?.id) continue;
+    const cleanKey = {
+      remoteJid: "status@broadcast",
+      fromMe: true,
+      id: k.id,
+      participant: k.participant || selfJid || undefined,
+    };
+    await sock.sendMessage(
+      "status@broadcast",
+      { delete: cleanKey },
+      { broadcast: true, statusJidList: recipients }
+    );
+    revoked++;
+    if (i + 1 < keys.length) {
+      await new Promise((r) => setTimeout(r, 700));
+    }
+  }
+  return { revoked, recipientsCount: recipients.length };
 }

@@ -1,0 +1,17 @@
+{
+  "name": "wa-ubot",
+  "version": "1.0.0",
+  "description": "Hardened Standalone WhatsApp Userbot with AES-256-GCM Path/Inode-Locked Vault & 1:1 HD Story Uploader",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "dotenv": "^16.4.7",
+    "node-cache": "^5.1.2",
+    "pino": "^9.6.0",
+    "qrcode-terminal": "^0.12.0"
+  }
+}

@@ -1,0 +1,9 @@
+.env
+vault/
+data/
+tmp/
+logs/
+node_modules/
+*.log
+*.swp
+.DS_Store

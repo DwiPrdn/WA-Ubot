@@ -1,16 +1,62 @@
-# Hardened WhatsApp Userbot + 1:1 HD Story Uploader
+# WA-Ubot — Hardened WhatsApp Userbot + True 1:1 HD Story Uploader
 
-Userbot WhatsApp pribadi berbasis **Baileys v7 (LID-native)** dengan:
-- **100% In-Memory Encrypted Vault (`vault/wa_session.enc`):** AES-256-GCM + Scrypt + per-installation random pepper (`vault/.pepper`) terikat ke **Canonical Path + Inode (`st_dev:st_ino`) + Machine-ID + UID + SHA-256 Code Integrity Seal** (0 file JSON auth polos di disk).
-- **Owner PIN Guard** pada `pair.sh` (mencegah overwrite sesi tanpa PIN).
-- **Upload Story / Status WA HD 1:1 (`.sw` / `.story`):** Zero re-encode untuk MP4 H.264/AAC ≤62 MB, lossless split >60s, **Smart Auto-Fit 2-Pass VBR (≤60 MB + auto-retry `BAD_FILE_SIZE`)** mempertahankan 100% resolusi & FPS asli (sampai 4K 120fps Level 6.1), integrasi 13-platform native scraper, dan **Multi-Media Picker** untuk link carousel/slideshow.
-- **Fitur Userbot:** `.afk`, `.afkcd <detik>`, `.pmguard`, `.approve`, `.aigm`, `.aigr`, `.save` (termasuk view-once), `.tr`, `.calc`, `.del`, `.id`, `.kick`, `.hidetag`, `.tagall`, `.secstatus`, `.info`.
+[![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Baileys v7](https://img.shields.io/badge/WhatsApp-Baileys%20v7%20LID--Native-25D366?logo=whatsapp&logoColor=white)](https://github.com/WhiskeySockets/Baileys)
+[![Encryption](https://img.shields.io/badge/Vault-AES--256--GCM%20%2B%20Scrypt-red?logo=letsencrypt&logoColor=white)](#security-architecture)
+[![HD Story](https://img.shields.io/badge/Story-1%3A1%20HD%20%2F%204K%20120fps-blueviolet)](#true-11-hd-story-uploader)
 
-## Setup Cepat
+A security-hardened personal WhatsApp Userbot built on **Baileys v7 (LID-native)** featuring a zero-plaintext encrypted in-memory session vault, a **True 1:1 HD WhatsApp Story Uploader** (bypassing mobile pre-compression up to 4K 120fps), and an authenticated localhost bridge for sending **Native WhatsApp Sticker Packs (`stickerPackMessage`)**.
+
+---
+
+## Security Architecture
+
+- **100% In-Memory Encrypted Auth Vault (`vault/wa_session.enc`)**: Zero plaintext `creds.json` or Signal pre-key JSON files ever touch disk.
+- **Multi-Factor Cryptographic Seal**: Encrypted with **AES-256-GCM + Scrypt (`N=16384`)** using a per-installation 32-byte random pepper (`vault/.pepper`, mode `0600`) bound to:
+  - Canonical installation path (`realpath`)
+  - Filesystem device & inode (`st_dev:st_ino`) — defeats `cp` / `mv` cloning
+  - Host `/etc/machine-id` & Linux `UID`
+  - **SHA-256 Code Integrity Hash** across `src/{vault,storyHd,stickerPack,userbot,index}.js`
+- **Fail-Closed Owner PIN Guard**: `./pair.sh` requires an Owner PIN (Scrypt-hashed in `vault/.pin_lock`) before overwriting an active session.
+
+---
+
+## True 1:1 HD Story Uploader (`.sw` / `.story`)
+
+- **Tier 1 — Zero Re-Encode (`-c copy`)**: H.264 (`yuv420p`) + AAC MP4 ≤ 62 MB and JPG/PNG photos ≤ 15 MB are uploaded bit-for-bit identically (`0%` quality loss).
+- **Tier 2 — Lossless Auto-Split**: Videos > 60 seconds are automatically split into ~59s slides via `-c copy`.
+- **Tier 3 — Smart Auto-Fit 2-Pass VBR (≤ 60 MB)**: Oversized videos (> 62 MB, e.g., 4K camera footage or 4K 120fps edits) are automatically 2-pass VBR fitted under WhatsApp's CDN cap while **preserving 100% original resolution and original FPS** (auto-selecting H.264 Level `4.2` / `5.1` / `5.2` / `6.1`), backed by an automatic `BAD_FILE_SIZE` retry ladder (`45 MB → 28 MB → 15 MB`).
+- **13-Platform Scraper Integration & Multi-Media Picker**: `.sw <url> [4k|1080p] [caption]` downloads directly via your local media worker; carousels/slideshows open an interactive picker (`1`, `1-3`, `1, 4`, `all`).
+- **Auto-Sync Story Revoke & `.swrm`**: Deleting a ubot-uploaded Story on your phone automatically mirrors the `REVOKE` from the companion device across the full `statusJidList`, or delete anytime with `.swrm` / replying `.del` to the confirmation message.
+
+---
+
+## Native WhatsApp Sticker Pack Bridge (`127.0.0.1:18766`)
+
+Includes a zero-dependency pure-JS `stickerPackMessage` builder (`src/stickerPack.js`, HKDF `WhatsApp Sticker Pack Keys` + `/mms/sticker-pack` & `/mms/thumbnail-sticker-pack`) exposed strictly over `127.0.0.1` with timing-safe `X-Bridge-Secret` authentication — allowing your Telegram bot to push full **Native WhatsApp Sticker Packs** directly to your Message Yourself chat (1-tap **Add** in WhatsApp, no third-party Sticker Maker app needed, native multi-device sync).
+
+---
+
+## Command Reference
+
+- **HD Story**: `.sw [caption]` / `.story`, `.swlist`, `.swmode all|custom`, `.swadd <num>`, `.swdel <num>`, `.swrm [list|all|<no>]`
+- **AFK & PM Guard**: `.afk [reason]`, `.afkcd <sec>`, `.pmguard on|off`, `.approve`, `.disapprove`, `.list`
+- **AI & Utilities**: `.aigm <prompt>`, `.aigr <prompt>`, `.setstyle <style|reset>`, `.statusai`, `.save` (supports view-once media), `.tr [lang] [text]`, `.calc <expr>`, `.del`, `.id`, `.ping`, `.info`, `.secstatus`
+- **Group Tools**: `.kick`, `.hidetag <text>`, `.tagall [text]`
+
+---
+
+## Quick Start
+
 ```bash
 cp .env.example .env && chmod 600 .env
-npm install
-./pair.sh 628NOMOR_WA_KAMU
-sudo cp wa-ubot.service /etc/systemd/system/ && sudo systemctl daemon-reload
+npm install                   # automatically applies Baileys sticker_pack postinstall patch
+./pair.sh 628YOUR_WA_NUMBER
+```
+
+Edit `YOUR_USER` and `/path/to/wa-ubot` in `wa-ubot.service`, then enable 24/7 background execution:
+```bash
+sudo cp wa-ubot.service /etc/systemd/system/
+sudo systemctl daemon-reload
 sudo systemctl enable --now wa-ubot.service
 ```

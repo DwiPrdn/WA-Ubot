@@ -495,12 +495,21 @@ async function uploadStoryItems(sock, jid, msg, items, { caption = "", sourceLab
         : caption;
 
     if (it.kind === "video") {
-      const prep = await prepareHdStoryVideos(it.filePath, path.join(workDir, `v_${idx}`), STORY_MAX_SLIDE_SEC);
+      const onProg = async (progressTxt) => {
+        await sock.sendMessage(jid, { text: progressTxt, edit: statusMsg.key });
+      };
+      const prep = await prepareHdStoryVideos(
+        it.filePath,
+        path.join(workDir, `v_${idx}`),
+        STORY_MAX_SLIDE_SEC,
+        onProg
+      );
       const res = await publishHdStory(sock, {
         kind: "video",
         slides: prep.slides,
         caption: itemCaption,
         statusJidList: recipients,
+        onProgress: onProg,
       });
       totalSlides += res.count;
       recCount = res.recipientsCount;

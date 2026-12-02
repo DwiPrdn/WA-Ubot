@@ -17,7 +17,6 @@ ENV_FILE="$ROOT_DIR/.env"
 CUSTOM_NAME=""
 ASSUME_YES=0
 USER_MODE=0
-FORCE=0
 DRY_RUN=0
 NO_START=0
 
@@ -26,7 +25,8 @@ usage() {
 Usage: ./setup-service.sh [OPTIONS]
 
 Multi-instance safe systemd installer for WA-Ubot.
-Automatically detects existing systemd service collisions and bridge port conflicts.
+Automatically detects existing systemd service collisions and bridge port conflicts,
+and strictly refuses to overwrite any existing service belonging to another installation or the OS.
 
 Options:
   --name <service>   Explicit systemd service name (without .service suffix)
@@ -34,7 +34,6 @@ Options:
   -y, --yes          Non-interactive mode (auto-accept detected unique service name & port)
   --no-start         Install and enable service file without starting immediately
   --dry-run          Preview detected name, port, and generated unit file without writing
-  --force            Allow overwriting an existing unit owned by a different directory
   -h, --help         Show this help message
 EOF
 }
@@ -42,11 +41,19 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --name)
-      CUSTOM_NAME="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == -* ]]; then
+        echo "❌ --name requires a service name argument."
+        exit 1
+      fi
+      CUSTOM_NAME="$2"
       shift 2
       ;;
     --name=*)
       CUSTOM_NAME="${1#*=}"
+      if [[ -z "$CUSTOM_NAME" ]]; then
+        echo "❌ --name= requires a non-empty service name."
+        exit 1
+      fi
       shift
       ;;
     --user)
@@ -66,8 +73,9 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --force)
-      FORCE=1
-      shift
+      echo "🚫 '--force' is disabled for safety: overwriting another existing systemd service is not allowed."
+      echo "   Choose a unique name with: ./setup-service.sh --name <unique-name>"
+      exit 1
       ;;
     -h|--help)
       usage
@@ -81,13 +89,33 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+SYSTEM_UNIT_DIRS=(
+  "/etc/systemd/system"
+  "/run/systemd/system"
+  "/usr/local/lib/systemd/system"
+  "/usr/lib/systemd/system"
+  "/lib/systemd/system"
+)
+
 sanitize_slug() {
   echo "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_-]+/-/g; s/^-+//; s/-+$//'
 }
 
+to_lower() {
+  echo "$1" | tr '[:upper:]' '[:lower:]'
+}
+
+strip_service_ext() {
+  local n="$1"
+  while [[ "$n" == *.service ]]; do
+    n="${n%.service}"
+  done
+  echo "$n"
+}
+
 validate_service_name() {
   local n="$1"
-  [[ -n "$n" && "$n" =~ ^[a-zA-Z0-9._-]+$ ]]
+  [[ -n "$n" && "$n" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ && "$n" != *".."* ]]
 }
 
 if [[ "$USER_MODE" -eq 1 ]]; then
@@ -119,7 +147,7 @@ unit_workdir() {
   local f="$1"
   [[ -f "$f" ]] || return 1
   local wd
-  wd="$(grep -E '^WorkingDirectory=' "$f" 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d '[:space:]')"
+  wd="$(grep -E '^WorkingDirectory=' "$f" 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d '"[:space:]')"
   if [[ -n "$wd" && -d "$wd" ]]; then
     (cd "$wd" 2>/dev/null && pwd -P) || echo "$wd"
   else
@@ -129,16 +157,72 @@ unit_workdir() {
 
 unit_is_same_instance() {
   local f="$1"
-  [[ -f "$f" ]] || return 1
-  local existing_wd
+  # Must be a regular non-symlink unit inside our own target UNIT_DIR
+  [[ -f "$f" && ! -L "$f" ]] || return 1
+  [[ "$(dirname "$f")" == "$UNIT_DIR" ]] || return 1
+
+  local existing_wd existing_exec existing_user
   existing_wd="$(unit_workdir "$f" || true)"
-  [[ -n "$existing_wd" && "$existing_wd" == "$ROOT_DIR" ]]
+  [[ -n "$existing_wd" && "$existing_wd" == "$ROOT_DIR" ]] || return 1
+
+  existing_exec="$(grep -E '^ExecStart=' "$f" 2>/dev/null | head -n 1 | cut -d= -f2- || true)"
+  [[ "$existing_exec" == *"$ROOT_DIR/start.sh"* ]] || return 1
+
+  if [[ "$USER_MODE" -ne 1 ]]; then
+    existing_user="$(grep -E '^User=' "$f" 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d '"[:space:]' || true)"
+    if [[ -n "$existing_user" && "$existing_user" != "$RUN_USER" ]]; then
+      return 1
+    fi
+  fi
+
+  return 0
 }
 
+# Hard collision guard: checks ALL systemd unit directories (exact & case-insensitive,
+# including symlinks/masked units) and live systemd LoadState/Aliases.
 unit_exists_other() {
   local name="$1"
-  local f="$UNIT_DIR/${name}.service"
-  [[ -f "$f" ]] && ! unit_is_same_instance "$f"
+  local target_file="$UNIT_DIR/${name}.service"
+
+  if [[ -e "$target_file" || -L "$target_file" ]]; then
+    if ! unit_is_same_instance "$target_file"; then
+      return 0
+    fi
+  fi
+
+  local dir f base
+  local check_dirs=("$UNIT_DIR" "${SYSTEM_UNIT_DIRS[@]}")
+  for dir in "${check_dirs[@]}"; do
+    [[ -d "$dir" ]] || continue
+    while IFS= read -r base; do
+      [[ -n "$base" ]] || continue
+      f="${dir}/${base}"
+      if [[ "$f" == "$target_file" ]] && unit_is_same_instance "$f"; then
+        continue
+      fi
+      return 0
+    done < <(ls -A "$dir" 2>/dev/null | grep -ixF "${name}.service" || true)
+  done
+
+  if command -v systemctl >/dev/null 2>&1; then
+    local load_state
+    load_state="$(systemctl show -p LoadState --value "${name}.service" 2>/dev/null || true)"
+    if [[ -n "$load_state" && "$load_state" != "not-found" ]]; then
+      if ! unit_is_same_instance "$target_file"; then
+        return 0
+      fi
+    fi
+    if [[ "$USER_MODE" -eq 1 ]]; then
+      load_state="$(systemctl --user show -p LoadState --value "${name}.service" 2>/dev/null || true)"
+      if [[ -n "$load_state" && "$load_state" != "not-found" ]]; then
+        if ! unit_is_same_instance "$target_file"; then
+          return 0
+        fi
+      fi
+    fi
+  fi
+
+  return 1
 }
 
 detect_default_service_name() {
@@ -190,15 +274,15 @@ find_free_port() {
   echo "$p"
 }
 
-# --- 1. Resolve Service Name (with Collision Detection) ---
+# --- 1. Resolve Service Name (with Hard Collision Protection) ---
 DEFAULT_NAME="$(detect_default_service_name)"
 SERVICE_NAME=""
 
 if [[ -n "$CUSTOM_NAME" ]]; then
-  SERVICE_NAME="${CUSTOM_NAME%.service}"
+  SERVICE_NAME="$(strip_service_ext "$CUSTOM_NAME")"
 else
   if unit_exists_other "$BASE_NAME"; then
-    echo "⚠️  Conflict detected: '${BASE_NAME}.service' already exists for another instance on this VPS!"
+    echo "⚠️  Conflict detected: '${BASE_NAME}.service' already exists for another service on this VPS!"
     echo "💡 Auto-suggested unique service name: '${DEFAULT_NAME}'"
   elif unit_is_same_instance "$UNIT_DIR/${BASE_NAME}.service"; then
     echo "ℹ️  Existing '${BASE_NAME}.service' already points to this directory ($ROOT_DIR)."
@@ -208,22 +292,21 @@ else
     SERVICE_NAME="$DEFAULT_NAME"
   else
     read -r -p "Systemd service name [${DEFAULT_NAME}]: " INPUT_NAME
-    SERVICE_NAME="${INPUT_NAME:-$DEFAULT_NAME}"
-    SERVICE_NAME="${SERVICE_NAME%.service}"
+    SERVICE_NAME="$(strip_service_ext "${INPUT_NAME:-$DEFAULT_NAME}")"
   fi
 fi
 
 if ! validate_service_name "$SERVICE_NAME"; then
-  echo "❌ Invalid service name '$SERVICE_NAME'. Allowed characters: letters, digits, '.', '_', '-'."
+  echo "❌ Invalid service name '$SERVICE_NAME'. Must start with a letter/digit, max 64 chars, no '..' (allowed: a-z, A-Z, 0-9, '.', '_', '-')."
   exit 1
 fi
 
 SERVICE_FILE="$UNIT_DIR/${SERVICE_NAME}.service"
 
-if unit_exists_other "$SERVICE_NAME" && [[ "$FORCE" -ne 1 ]]; then
-  echo "🚫 Refusing to overwrite '${SERVICE_NAME}.service' because it belongs to a different installation!"
-  echo "   Use another name with: ./setup-service.sh --name ${DEFAULT_NAME}"
-  echo "   (Or pass --force if you intentionally want to replace it.)"
+if unit_exists_other "$SERVICE_NAME"; then
+  echo "🚫 Protected: '${SERVICE_NAME}.service' already exists on this VPS and belongs to another service or installation!"
+  echo "   Overwriting foreign/system services is strictly blocked."
+  echo "   Use a unique name instead, e.g.: ./setup-service.sh --name ${DEFAULT_NAME}"
   exit 1
 fi
 

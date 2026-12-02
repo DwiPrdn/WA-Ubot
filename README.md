@@ -54,9 +54,11 @@ npm install                   # automatically applies Baileys sticker_pack posti
 ./pair.sh 628YOUR_WA_NUMBER
 ```
 
-Edit `YOUR_USER` and `/path/to/wa-ubot` in `wa-ubot.service`, then enable 24/7 background execution:
+Install & enable 24/7 background execution (auto-detects existing systemd service name & bridge port conflicts for multi-user VPS hosting):
 ```bash
-sudo cp wa-ubot.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now wa-ubot.service
+./setup-service.sh              # interactive (auto-suggests unique name if wa-ubot.service already exists)
+# Or without sudo (user-level systemd):
+./setup-service.sh --user
+# Or explicit custom name:
+./setup-service.sh --name wa-ubot-alice -y
 ```

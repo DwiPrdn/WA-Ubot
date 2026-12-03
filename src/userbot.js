@@ -2402,95 +2402,208 @@ async function callIgBridge(endpoint, { method = "GET", body = null, timeoutMs =
   return data;
 }
 
-function buildHelpText() {
+function buildHelpText(rawTopic = "") {
   const tier = getTier();
+  const topic = String(rawTopic || "").trim().toLowerCase();
+
+  // --- SUB-GUIDE 1: STORY WA & MUSIK (.help sw) ---
+  if (/^(?:sw|story|swm|musik|music|lirik|lyric|swlyric)$/.test(topic)) {
+    const canMusic = tier !== "lite";
+    return (
+      `🎬 *PANDUAN LENGKAP: STORY WA JERNIH${canMusic ? " & MUSIK" : ""}*\n\n` +
+      `1️⃣ *Upload Foto/Video Anti Buram:*\n` +
+      `• Kirim foto/video dari galeri sebagai *Dokumen* ke *Chat Sendiri*, lalu isi caption \`.sw Halo!\`\n` +
+      `• Atau kirim fotonya dulu, lalu *reply* pakai \`.sw\`.\n` +
+      `• *Story Tulisan:* ketik \`.sw Lagi santai nih\`.\n` +
+      (canMusic
+        ? `• *Langsung dari Link Sosmed:* ketik \`.sw <link TikTok/IG/YT/X>\` — otomatis unduh tanpa watermark & langsung jadi Story!\n\n` +
+          `2️⃣ *Story + Musik & Lirik Otomatis (\`.swm\`):*\n` +
+          `• Kirim foto/video pakai caption: \`.swm bernadya untungnya\`\n` +
+          `  *(bisa juga paste link Spotify / YouTube)*\n` +
+          `• *Langkahnya super gampang:*\n` +
+          `  1. Pilih nomor lagu (*1–10*) yang muncul\n` +
+          `  2. Dengerin *preview lagu full* yang dikirim bot\n` +
+          `  3. Ketik \`ok\` (atau pilih detik dulu, misal \`0:45\` atau \`0:45-1:05\`)\n` +
+          `  4. Bot kirim *preview video hasil jadinya* dulu biar kamu bisa tonton!\n` +
+          `  5. Kalau udah cocok, ketik \`ok\` / \`gas\` buat langsung upload ke Story WA!\n\n` +
+          `✨ *Opsi tambahan saat balas preview (bebas digabung):*\n` +
+          `• \`0:45\` → mulai musik dari detik 0:45\n` +
+          `• \`0:45-1:05\` → potong musik dari 0:45 sampai 1:05\n` +
+          `• \`card\` / \`nocard\` → tampilkan / sembunyikan kartu judul lagu\n` +
+          `• \`lirik\` / \`nolirik\` → nyalain / matiin lirik sinkron\n` +
+          `• \`style=1..4\` → ganti animasi lirik (\`1\` classic, \`2\` kinetic, \`3\` ketik, \`4\` scroll)\n` +
+          `• \`dur=20\` → atur durasi foto jadi 20 detik (maks 60)\n` +
+          `• \`orig\` → pertahankan suara asli video pelan-pelan\n` +
+          `• \`| Caption kamu\` → tambah caption di Story\n` +
+          `  _Contoh: \`0:52 card scroll | Lagi nyantai\`_\n\n` +
+          `🎤 *Atur Lirik Default:*\n` +
+          `• \`.swlyric on\` / \`off\` — nyalain atau matiin lirik otomatis\n` +
+          `• \`.swlyric 1\` / \`2\` / \`3\` / \`4\` — pilih gaya animasi lirik favoritmu\n\n`
+        : `\n`) +
+      `🔄 *Privasi & Hapus Story:*\n` +
+      `Nggak perlu setting apa-apa! Privasi (siapa yang bisa lihat) & hapus Story otomatis ngikutin WhatsApp di HP kamu.\n\n` +
+      `⬅️ _Ketik \`.help\` untuk kembali ke menu utama._`
+    );
+  }
+
+  // --- SUB-GUIDE 2: STIKER & STIKER BERSUARA (.help stiker) ---
+  if (/^(?:s|stiker|sticker|sa|audio|toimg)$/.test(topic)) {
+    return (
+      `🎨 *PANDUAN LENGKAP: STIKER & STIKER BERSUARA*\n\n` +
+      `1️⃣ *Stiker Biasa & Stiker Gerak (\`.s\`):*\n` +
+      `• Kirim foto / video / GIF pakai caption \`.s\` *(atau reply pesannya pakai \`.s\`)*.\n` +
+      `• *Ganti nama pack & pembuat:* \`.s Koleksi Gw | Namamu\`\n` +
+      `• *Potong bagian video:* \`.s 0:05-0:10\` _(maksimal 6 detik biar halus!)_\n` +
+      `• *Ambil stiker orang:* reply stiker pakai \`.s Nama Pack | Namamu\` *(kalau stikernya bersuara, suaranya otomatis ikut terjaga!)*\n\n` +
+      `2️⃣ *Stiker Bersuara (\`.sa\`):*\n` +
+      `• *Dari Video langsung:* kirim/reply video pakai \`.sa\` (bisa potong detik: \`.sa 0:05-0:12\`).\n` +
+      `• *Gabung Foto/Stiker + Suara VN/Lagu (2 cara gampang):*\n` +
+      `  👉 *Cara 1:* reply *Audio / VN* pakai \`.sa\`, lalu ikuti petunjuk bot untuk kirim Foto/Video-nya.\n` +
+      `  👉 *Cara 2:* reply *Foto / Stiker* pakai \`.sa\` *(atau Video pakai \`.sa mix\`)*, lalu balas dengan Audio / VN-nya.\n\n` +
+      `3️⃣ *Ubah Stiker Jadi Foto (\`.toimg\`):*\n` +
+      `• Reply stiker apa saja lalu ketik \`.toimg\` → langsung jadi gambar PNG!\n\n` +
+      `⬅️ _Ketik \`.help\` untuk kembali ke menu utama._`
+    );
+  }
+
+  // --- SUB-GUIDE 3: PRIVASI, AFK, ANTI-DELETE & GRUP (.help privasi) ---
+  if (/^(?:privasi|privacy|afk|pm|pmguard|antidel|antidelete|grup|group)$/.test(topic)) {
+    const canAntiDel = tier !== "lite";
+    return (
+      `🕵️ *PANDUAN LENGKAP: PRIVASI, AFK & GRUP*\n\n` +
+      (canAntiDel
+        ? `1️⃣ *Anti-Delete Pesan (\`.antidel\`):*\n` +
+          `• \`.antidel on\` — Kalau ada orang hapus chat/foto/video/VN/stiker, aslinya langsung diselamatkan & dikirim ke *Chat Sendiri*!\n` +
+          `• \`.antidel off\` — Matikan fitur Anti-Delete.\n` +
+          `• \`.antidel\` — Cek apakah sedang aktif.\n\n`
+        : ``) +
+      `💤 *Mode AFK / Auto-Balas (\`.afk\`):*\n` +
+      `• \`.afk Lagi di jalan\` — Kalau ada yang chat atau mention kamu, bot otomatis membalas alasanmu.\n` +
+      `• Begitu kamu kirim chat apa pun lagi, AFK langsung mati otomatis.\n` +
+      `• \`.afkcd 30\` — Atur jeda balas AFK di chat pribadi (dalam detik, \`0\` = balas tiap pesan).\n\n` +
+      `🛡️ *Anti-Spam Chat Baru (\`.pmguard\`):*\n` +
+      `• \`.pmguard on\` / \`off\` — Saring orang baru yang belum kamu izinkan (spam 5x otomatis diblokir).\n` +
+      `• \`.approve\` — Ketik di chat orang tersebut buat mengizinkan.\n` +
+      `• \`.disapprove\` — Cabut izinnya.\n` +
+      `• \`.list\` — Lihat daftar kontak yang diizinkan.\n\n` +
+      `👥 *Bantuan Chat & Grup:*\n` +
+      `• \`.del\` — Reply pesan lalu ketik \`.del\` untuk menghapus pesan.\n` +
+      `• \`.hidetag Halo semuanya!\` — Panggil semua anggota grup secara rapi (tanpa daftar @ panjang).\n` +
+      `• \`.tagall Halo!\` — Panggil semua anggota grup lengkap dengan daftar nama.\n` +
+      `• \`.kick\` — Reply/mention anggota yang mau dikeluarkan *(khusus admin grup)*.\n\n` +
+      `⬅️ _Ketik \`.help\` untuk kembali ke menu utama._`
+    );
+  }
+
+  // --- SUB-GUIDE 4: IG STORY (OWNER ONLY - .help ig) ---
+  if (tier === "owner" && /^(?:ig|igs|igstory)$/.test(topic)) {
+    return (
+      `📸 *PANDUAN INSTAGRAM STORY HD (OWNER)*\n\n` +
+      `• \`.igs\` — Reply/kirim foto, video, atau link sosmed untuk upload HD 1080×1920 ke IG Story.\n` +
+      `• *Opsi tambahan (bebas digabung):*\n` +
+      `  👉 \`cf\` — upload khusus *Close Friends*\n` +
+      `  👉 \`card\` — tampilkan kartu musik\n` +
+      `  👉 \`lirik\` / \`nolirik\` / \`style=1..4\` — lirik sinkron\n` +
+      `  👉 \`dur=20\` / \`orig\` / \`slide=2\` / \`<judul lagu> 0:45\`\n` +
+      `  _Contoh: \`.igs cf card bernadya untungnya 0:45\`_\n` +
+      `• \`.igstat\` — Cek status akun & kuota IG Story (\`.igstat live\` untuk cek real-time).\n` +
+      `• \`.igrm\` / \`.iglist\` — Lihat atau hapus IG Story aktif.\n\n` +
+      `⬅️ _Ketik \`.help\` untuk kembali ke menu utama._`
+    );
+  }
 
   // --- MENU 1: PAKET LITE ---
   if (tier === "lite") {
     return (
-      `✨ *PANDUAN USERBOT WA*  \`[PAKET LITE]\`\n` +
-      `_Semua perintah pakai titik \`.\` di depan — ketik di Chat Sendiri atau chat mana saja (cuma nomor kamu yang bisa pakai)._\n\n` +
-      `🎬 *1. STORY WA BENING (ANTI BURIQ)*\n` +
-      `• \`.sw [caption]\` — Upload foto/video/teks ke Story WA biar tetap jernih!\n` +
-      `  👉 *Cara paling bening:* kirim foto/video dari galeri sebagai *Dokumen* ke Chat Sendiri, kasih caption \`.sw Halo!\` (atau reply dokumennya pakai \`.sw\`)\n` +
-      `  👉 *Story Teks:* ketik \`.sw Lagi santai nih\`\n` +
-      `  🔄 _Privasi & hapus Story otomatis mengikuti WhatsApp di HP kamu._\n\n` +
-      `🎨 *2. STIKER WHATSAPP INSTAN & BERSUARA*\n` +
-      `• \`.s\` — Reply atau kirim foto/video/GIF/stiker langsung jadi stiker WA *(kang stiker bersuara otomatis menjaga audionya!)*\n` +
-      `  👉 Custom nama pack: \`.s Koleksi Gw | Namamu\` • Potong video: \`.s 0:05-0:10\`\n` +
-      `• \`.sa\` (atau \`.s audio\`) — Bikin *Stiker Bersuara* 🔊 (bisa pilih detik & gabung video/foto + audio terpisah!)\n` +
-      `  👉 Dari video (pilih detik): \`.sa 0:05-0:12 Pack Gw | Namamu\`\n` +
-      `  👉 Gabung terpisah: reply *Audio/VN* lalu kirim *Foto/Video* pakai caption \`.sa 0:10-0:18\` *(atau reply Audio/Foto/Stiker pakai \`.sa\` / Video pakai \`.sa mix\` lalu ikuti petunjuk bot!)*\n` +
-      `• \`.toimg\` — Reply stiker untuk diubah kembali jadi gambar PNG\n\n` +
+      `✨ *PANDUAN USERBOT WA*  \`[PAKET LITE]\`\n\n` +
+      `📌 *Cara Pakai (Gampang Banget!):*\n` +
+      `• Semua perintah pakai titik \`.\` di depan (bisa ketik \`.help\` atau \`.menu\`).\n` +
+      `• Cukup ketik di *Chat Sendiri* (chat ke nomor sendiri) biar rapi — cuma kamu yang bisa pakai!\n\n` +
+      `🎬 *1. STORY WA JERNIH (ANTI BURAM)*\n` +
+      `• \`.sw\` — Upload foto/video biar Story WA nggak pecah!\n` +
+      `  _Caranya: kirim foto/video sebagai *Dokumen* ke Chat Sendiri + caption \`.sw Halo!\` (atau reply dokumennya pakai \`.sw\`)._\n` +
+      `• \`.sw Lagi santai nih\` — Bikin Story tulisan.\n` +
+      `  🔄 _Privasi & hapus Story otomatis ngikutin HP kamu._\n\n` +
+      `🎨 *2. STIKER INSTAN & STIKER BERSUARA*\n` +
+      `• \`.s\` — Reply/kirim foto, video, atau GIF langsung jadi stiker halus!\n` +
+      `• \`.sa\` — Bikin *Stiker Bersuara* 🔊 dari video, atau gabung foto + VN/lagu.\n` +
+      `• \`.toimg\` — Reply stiker buat dibalikin jadi foto biasa.\n` +
+      `  👉 _Mau kasih nama pack / potong detik? Ketik \`.help stiker\`_\n\n` +
       `💤 *3. AFK & ANTI-SPAM*\n` +
-      `• \`.afk [alasan]\` — Auto-balas saat sibuk (contoh: \`.afk Lagi tidur\`), otomatis mati saat kamu chat\n` +
-      `  👉 \`.afkcd 30\` — Atur jeda balas AFK di DM (detik, \`0\` = balas tiap pesan)\n` +
-      `• \`.pmguard on\` / \`off\` — Tahan chat dari orang baru (5x spam otomatis blokir)\n` +
-      `  👉 \`.approve\` (izinkan) • \`.disapprove\` (cabut izin) • \`.list\` (daftar izin)\n\n` +
+      `• \`.afk Lagi tidur\` — Balas otomatis pas sibuk (langsung mati pas kamu chat lagi).\n` +
+      `• \`.pmguard on\` / \`off\` — Saring chat dari nomor baru biar bebas spam.\n` +
+      `  👉 _Pengaturan lengkapnya: ketik \`.help privasi\`_\n\n` +
       `👥 *4. CHAT & GRUP*\n` +
-      `• \`.del\` — Reply pesan lalu ketik \`.del\` untuk menghapus pesan\n` +
-      `• \`.hidetag <pesan>\` — Mention semua anggota grup secara tersembunyi\n` +
-      `• \`.tagall [pesan]\` — Mention semua anggota grup dengan daftar nama\n` +
-      `• \`.kick\` — Reply / mention anggota untuk mengeluarkan (khusus admin grup)\n\n` +
-      `🚀 _Mau fitur Story + Musik, Download TikTok/IG/YT tanpa watermark & Anti-Delete? Upgrade ke paket *FULL* via \`/ubot\` di bot utama!_`
+      `• \`.del\` — Reply pesan buat hapus cepat.\n` +
+      `• \`.hidetag Halo!\` • \`.tagall Halo!\` • \`.kick\` — Khusus di grup.\n\n` +
+      `📖 *Panduan Detail:* \`.help sw\` • \`.help stiker\` • \`.help privasi\`\n` +
+      `🚀 _Mau Story + Musik & Lirik, Download TikTok/IG/YT tanpa watermark & Anti-Delete? Upgrade ke paket *FULL* via \`/ubot\` di bot utama!_`
     );
   }
 
   // --- MENU 2: PAKET FULL ---
   if (tier === "full") {
     return (
-      `🔥 *PANDUAN USERBOT WA*  \`[PAKET FULL]\`\n` +
-      `_Semua perintah pakai titik \`.\` di depan — ketik di Chat Sendiri atau chat mana saja (cuma nomor kamu yang bisa pakai)._\n\n` +
-      `🎬 *1. STORY WA BENING & AUTO MUSIK*\n` +
-      `• \`.sw [caption]\` — Upload foto/video/teks ke Story WA biar tetap jernih!\n` +
-      `  👉 *Cara paling bening:* kirim foto/video dari galeri sebagai *Dokumen* ke Chat Sendiri, kasih caption \`.sw Halo!\` (atau reply dokumennya pakai \`.sw\`)\n` +
-      `  👉 *Dari Link Sosmed:* \`.sw <link TikTok/IG/YT/X/dll> [4k|1080p] [caption]\` — otomatis sedot tanpa watermark & langsung jadi SW!\n` +
-      `  👉 *Story Teks:* ketik \`.sw Lagi santai nih\`\n` +
-      `• \`.swm <judul lagu>\` — Upload foto/video ke Story WA + *pilih 10 lagu, preview musik full & lirik sinkron!*\n` +
-      `  👉 *Alur simpel:* kirim/reply foto/video pakai \`.swm bernadya untungnya\` → pilih nomor 1–10 → dengerin *preview lagu full* → konfirmasi \`ok\` atau atur detik + opsi (mis. \`0:45-1:05 card lirik | Caption\`)\n` +
-      `  👉 *Lirik & 4 Animasi:* \`.swlyric on|off\` • \`.swlyric 1|2|3|4\` (\`classic\` / \`kinetic\` / \`typewriter\` / \`scroll\`)\n` +
-      `  👉 *Tambahan opsional:* \`card\` / \`nocard\`, \`lirik\` / \`nolirik\`, \`dur=20\`, \`orig\`, atau paste link Spotify/YouTube\n` +
-      `  🔄 _Privasi & hapus Story otomatis mengikuti WhatsApp di HP kamu._\n\n` +
-      `🎨 *2. STIKER & DOWNLOAD 13 SOSMED*\n` +
-      `• \`.s\` — Reply/kirim foto/video/GIF/stiker jadi stiker WA *(kang stiker bersuara otomatis jaga audionya! Custom: \`.s Pack | Author\`, potong: \`.s 0:05-0:10\`)*\n` +
-      `• \`.sa [0:05-0:12] [Pack | Author]\` (atau \`.s audio\`) — *Video → Stiker Bersuara* 🔊 & gabung *Foto/Stiker/Video + Audio/VN terpisah*! *(reply Audio lalu kirim Foto/Video pakai \`.sa\`, atau pakai \`.sa\` / \`.sa mix\` 2 langkah)*\n` +
-      `• \`.toimg\` — Reply stiker untuk diubah jadi gambar PNG\n` +
-      `• \`.dl <link> [4k|1080p]\` — Download video/foto/audio *tanpa watermark* dari TikTok, IG, YouTube, X, Threads, Reddit, Pinterest, FB, CapCut, Spotify, dll langsung ke chat! *(bisa juga reply pesan berisi link lalu ketik \`.dl\`)*\n\n` +
-      `🕵️ *3. PRIVASI, ANTI-DELETE & AFK*\n` +
-      `• \`.antidel on\` / \`off\` — Kalau ada yang menghapus pesan/foto/video/VN/stiker, isinya otomatis dikirim ke Chat Sendiri! *(ketik \`.antidel\` untuk cek status)*\n` +
-      `• \`.afk [alasan]\` — Auto-balas saat sibuk (contoh: \`.afk Lagi tidur\`), otomatis mati saat kamu chat (\`.afkcd 30\` atur jeda DM)\n` +
-      `• \`.pmguard on\` / \`off\` — Tahan chat orang baru (\`.approve\` • \`.disapprove\` • \`.list\`)\n\n` +
-      `👥 *4. CHAT & GRUP*\n` +
-      `• \`.del\` — Reply pesan lalu ketik \`.del\` untuk menghapus pesan\n` +
-      `• \`.hidetag <pesan>\` • \`.tagall [pesan]\` • \`.kick\` — Khusus di Grup\n\n` +
-      `💡 _Cek sisa masa aktif / perpanjang: chat bot utama dengan \`/mybot\` atau \`/ubot\`._`
+      `🔥 *PANDUAN USERBOT WA*  \`[PAKET FULL]\`\n\n` +
+      `📌 *Cara Pakai (Gampang Banget!):*\n` +
+      `• Semua perintah pakai titik \`.\` di depan (bisa juga ketik \`.menu\`).\n` +
+      `• Cukup ketik di *Chat Sendiri* (chat ke nomor sendiri) biar rapi — cuma kamu yang bisa pakai!\n\n` +
+      `🎬 *1. STORY WA JERNIH (ANTI BURAM)*\n` +
+      `• \`.sw\` — Upload foto/video biar Story WA nggak pecah!\n` +
+      `  _Caranya: kirim foto/video sebagai *Dokumen* ke Chat Sendiri + caption \`.sw Halo!\` (atau reply dokumennya pakai \`.sw\`)._\n` +
+      `• \`.sw <link TikTok/IG/YT>\` — Ambil video sosmed tanpa watermark & langsung jadi Story!\n` +
+      `• \`.sw Lagi santai nih\` — Bikin Story tulisan.\n\n` +
+      `🎵 *2. STORY WA + MUSIK & LIRIK OTOMATIS*\n` +
+      `• \`.swm <judul lagu>\` — Tambah musik + lirik keren ke foto/video kamu!\n` +
+      `  _Contoh: kirim foto pakai caption \`.swm bernadya untungnya\`_\n` +
+      `  _Alurnya simpel: pilih lagu (1–10) → dengar lagunya → cek *preview video* dulu → cocok baru ketik \`ok\` buat upload!_\n` +
+      `• \`.swlyric\` — Nyalain/matiin lirik & pilih 4 gaya animasi lirik.\n` +
+      `  🔄 _Privasi & hapus Story otomatis ngikutin HP kamu._\n` +
+      `  👉 _Trik atur detik, kartu musik & lirik: ketik \`.help sw\`_\n\n` +
+      `🎨 *3. STIKER INSTAN & STIKER BERSUARA*\n` +
+      `• \`.s\` — Reply/kirim foto, video, atau GIF langsung jadi stiker halus!\n` +
+      `• \`.sa\` — Bikin *Stiker Bersuara* 🔊 dari video, atau gabung foto + VN/lagu.\n` +
+      `• \`.toimg\` — Reply stiker buat dibalikin jadi foto biasa.\n` +
+      `  👉 _Cara kasih nama pack, potong detik & gabung suara: ketik \`.help stiker\`_\n\n` +
+      `📥 *4. DOWNLOAD SOSMED TANPA WATERMARK*\n` +
+      `• \`.dl <link>\` — Download video/foto/lagu dari TikTok, IG, YouTube, X, Pinterest, FB, Threads, Spotify, dll langsung ke chat!\n` +
+      `  _Bisa juga reply pesan yang ada link-nya lalu ketik \`.dl\`._\n\n` +
+      `🕵️ *5. ANTI-DELETE, AFK & ANTI-SPAM*\n` +
+      `• \`.antidel on\` / \`off\` — Kalau orang hapus chat/foto/VN, isinya otomatis dikirim ke Chat Sendiri!\n` +
+      `• \`.afk Lagi tidur\` — Balas otomatis pas sibuk (langsung mati pas kamu chat lagi).\n` +
+      `• \`.pmguard on\` / \`off\` — Saring chat nomor baru biar bebas spam.\n` +
+      `  👉 _Panduan lengkapnya: ketik \`.help privasi\`_\n\n` +
+      `👥 *6. CHAT & GRUP*\n` +
+      `• \`.del\` — Reply pesan buat hapus cepat.\n` +
+      `• \`.hidetag Halo!\` • \`.tagall Halo!\` • \`.kick\` — Khusus di grup.\n\n` +
+      `📖 *Panduan Detail:* \`.help sw\` • \`.help stiker\` • \`.help privasi\`\n` +
+      `💡 _Cek masa aktif / perpanjang sewa: chat bot utama dengan \`/mybot\` atau \`/ubot\`._`
     );
   }
 
   // --- MENU 3: OWNER ---
   return (
-    `🛡️ *HARDENED WHATSAPP USERBOT*  \`[OWNER]\`\n` +
-    `_Semua perintah diawali titik \`.\` — akses penuh Owner._\n\n` +
-    `🎬 *1. STORY WA HD 1:1 & AUTO MUSIK*\n` +
-    `• \`.sw [caption]\` — Upload foto/video/dokumen (4K 120fps 1:1!), teks, atau \`.sw <link 13 platform> [4k|1080p]\`\n` +
-    `• \`.swm [card] [lirik|nolirik] [orig] [dur=20] <lagu/Spotify 0:45> [| caption]\` — Story WA HD + Auto Musik (10-lagu picker + preview full + lirik sinkron)\n` +
-    `• \`.swlyric on|off|1|2|3|4\` — Toggle lirik & pilih 4 gaya animasi (\`classic\` / \`kinetic\` / \`typewriter\` / \`scroll\`)\n` +
-    `  🔄 _Privasi & hapus Story otomatis sinkron dengan WhatsApp di HP._\n\n` +
+    `🛡️ *PANDUAN USERBOT WA*  \`[OWNER]\`\n\n` +
+    `📌 *Cara Pakai:* Semua perintah pakai titik \`.\` di depan (bisa ketik \`.help\` atau \`.menu\`).\n\n` +
+    `🎬 *1. STORY WA JERNIH & AUTO MUSIK*\n` +
+    `• \`.sw\` — Upload foto/video/dokumen anti buram (4K 120fps), tulisan, atau \`.sw <link sosmed>\`.\n` +
+    `• \`.swm <judul lagu>\` — Story WA HD + Musik + Lirik (pilih 10 lagu → preview audio → *preview video* → ketik \`ok\` langsung upload!).\n` +
+    `• \`.swlyric\` — Toggle lirik & pilih 4 animasi (\`1\` classic, \`2\` kinetic, \`3\` ketik, \`4\` scroll).\n` +
+    `  🔄 _Privasi & hapus Story otomatis sinkron dengan HP._\n\n` +
     `📸 *2. INSTAGRAM STORY HD (AKUN 2ND)*\n` +
-    `• \`.igs [link 13 platform] [cf] [card] [orig] [dur=20] [slide=2] [lagu 0:45]\` — Upload foto/video/link HD 1080×1920 ke IG Story (\`cf\` = Close Friends, \`card\` = kartu musik)\n` +
-    `• \`.igstat [live]\` — Cek status akun, vault & kuota IG Story\n` +
-    `• \`.igrm [list|<no>]\` — Daftar / hapus Story IG aktif\n\n` +
-    `🎨 *3. STIKER & DOWNLOAD 13 PLATFORM*\n` +
-    `• \`.s [0:05-0:10] [Pack | Author]\` — Foto/Video/GIF/Stiker *(kang stiker bersuara otomatis jaga audio!)*\n` +
-    `• \`.sa [0:05-0:12] [Pack | Author]\` (atau \`.sa mix\`) — *Video → Stiker Bersuara* 🔊 (pilih detik & gabung visual + audio terpisah!)\n` +
-    `• \`.toimg\` — Stiker → PNG\n` +
-    `• \`.dl <link> [4k|1080p]\` — Download 13 platform no-watermark langsung ke chat\n\n` +
-    `🕵️ *4. PRIVASI, ANTI-DELETE & AFK*\n` +
-    `• \`.antidel on|off\`\n` +
-    `• \`.afk [alasan]\` • \`.afkcd <detik>\` • \`.pmguard on|off\` • \`.approve\` / \`.disapprove\` • \`.list\`\n\n` +
+    `• \`.igs\` — Upload foto/video/link ke IG Story HD (+ \`cf\`, \`card\`, musik & lirik).\n` +
+    `• \`.igstat\` • \`.igrm\` — Cek status/kuota & hapus IG Story aktif.\n\n` +
+    `🎨 *3. STIKER & DOWNLOAD SOSMED*\n` +
+    `• \`.s\` — Foto/Video/GIF/Stiker → stiker WA halus.\n` +
+    `• \`.sa\` — Bikin *Stiker Bersuara* 🔊 (dari video atau gabung foto + VN/audio).\n` +
+    `• \`.toimg\` — Stiker → gambar PNG.\n` +
+    `• \`.dl <link>\` — Download TikTok/IG/YT/X/Spotify/dll tanpa watermark.\n\n` +
+    `🕵️ *4. ANTI-DELETE, AFK & PRIVASI*\n` +
+    `• \`.antidel on\` / \`off\` • \`.afk <alasan>\` • \`.pmguard on\` / \`off\`\n\n` +
     `🧰 *5. GRUP & SISTEM*\n` +
-    `• \`.del\` • \`.hidetag <teks>\` • \`.tagall [teks]\` • \`.kick\`\n` +
-    `• \`.ping\` • \`.info\` • \`.id\` • \`.secstatus\``
+    `• \`.del\` • \`.hidetag <teks>\` • \`.tagall <teks>\` • \`.kick\`\n` +
+    `• \`.ping\` • \`.info\` • \`.id\` • \`.secstatus\`\n\n` +
+    `📖 *Panduan Detail:* \`.help sw\` • \`.help stiker\` • \`.help privasi\` • \`.help ig\``
   );
 }
 
@@ -3052,7 +3165,7 @@ export async function handleUserbotMessage(sock, msg, botSentIds) {
     const cmd = sp[1].toLowerCase();
     const arg = (sp[2] || "").trim();
 
-    if (cmd === "help") return reply(buildHelpText());
+    if (cmd === "help" || cmd === "menu") return reply(buildHelpText(arg));
 
     if (cmd === "ping") {
       const t0 = performance.now();

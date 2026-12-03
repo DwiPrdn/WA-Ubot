@@ -13,6 +13,7 @@ import {
   makeCacheableSignalKeyStore,
   Browsers,
   jidNormalizedUser,
+  normalizeMessageContent,
 } from "@whiskeysockets/baileys";
 
 import {
@@ -21,11 +22,23 @@ import {
   useEncryptedVaultAuthState,
   wipeVault,
 } from "./vault.js";
-import { handleUserbotMessage, addSyncedContacts, handleStatusRevokeSync } from "./userbot.js";
+import {
+  handleUserbotMessage,
+  addSyncedContacts,
+  handleStatusRevokeSync,
+  isTrackedStoryId,
+  handleAntiDeleteCache,
+  handleAntiDeleteRevoke,
+  cacheRecentMediaMessage,
+  updatePhoneStatusPrivacy,
+  getPhoneStatusPrivacy,
+} from "./userbot.js";
 import { sendNativeStickerPack } from "./stickerPack.js";
+import { installSoundStickerProtoPatch, cacheRecentSoundSticker } from "./soundSticker.js";
 
 enforceBinaryLocation();
 dotenv.config({ path: path.join(LOCKED_BASE_DIR, ".env") });
+installSoundStickerProtoPatch();
 
 const argv = process.argv.slice(2);
 let cliPairPhone = "";
@@ -113,6 +126,7 @@ async function connectWhatsApp() {
     markOnlineOnConnect: false,
     syncFullHistory: false,
     msgRetryCounterCache,
+    defaultQueryTimeoutMs: 90_000,
     generateHighQualityLinkPreview: false,
     getMessage: async (key) => {
       if (!key?.id) return undefined;
@@ -126,6 +140,12 @@ async function connectWhatsApp() {
     rememberSentMessage(sent);
     return sent;
   };
+  const origRelay = sock.relayMessage.bind(sock);
+  sock.relayMessage = async (jid, message, opts = {}) => {
+    const msgId = await origRelay(jid, message, opts);
+    if (msgId) rememberSentMessage({ key: { remoteJid: jid, id: msgId, fromMe: true }, message });
+    return msgId;
+  };
 
   // Log server-side ACK errors (especially on status@broadcast) for instant diagnostics
   sock.ws.on("CB:ack,class:message", (node) => {
@@ -136,6 +156,113 @@ async function connectWhatsApp() {
 
   activeSock = sock;
   sock.ev.on("creds.update", saveCreds);
+
+  // Sync WhatsApp Phone Status Privacy (ALLOW_LIST / DENY_LIST / CONTACTS / CLOSE_FRIENDS)
+  const mapStatusPrivacyMode = (rawMode) => {
+    if (rawMode === 0 || String(rawMode).toUpperCase() === "ALLOW_LIST") return "ALLOW_LIST";
+    if (rawMode === 1 || String(rawMode).toUpperCase() === "DENY_LIST") return "DENY_LIST";
+    if (rawMode === 3 || String(rawMode).toUpperCase() === "CLOSE_FRIENDS") return "CLOSE_FRIENDS";
+    return "CONTACTS";
+  };
+
+  const resolveStatusPrivacyJids = async (rawJids) => {
+    const out = [];
+    const seen = new Set();
+    for (const raw of rawJids || []) {
+      if (!raw || typeof raw !== "string") continue;
+      let j = raw;
+      try {
+        if (j.endsWith("@lid") && sock.signalRepository?.lidMapping?.getPNForLID) {
+          const pn = await sock.signalRepository.lidMapping.getPNForLID(jidNormalizedUser(j));
+          if (pn) j = pn;
+        }
+      } catch {}
+      const norm = jidNormalizedUser(j);
+      if (/^[1-9]\d{7,14}@s\.whatsapp\.net$/.test(norm) && !seen.has(norm)) {
+        seen.add(norm);
+        out.push(norm);
+      }
+    }
+    return out;
+  };
+
+  sock.ev.on("settings.update", async ({ setting, value }) => {
+    if (setting !== "statusPrivacy" || !value) return;
+    try {
+      const mode = mapStatusPrivacyMode(value.mode);
+      const rawList = Array.isArray(value.userJid) ? value.userJid : [];
+      const jids = await resolveStatusPrivacyJids(rawList);
+      updatePhoneStatusPrivacy({
+        mode,
+        jids,
+        rawCount: rawList.length,
+        inferredDefault: false,
+      });
+      console.log(`🔒 [Story Privacy] Tersinkron dari HP: mode=${mode} (${jids.length}/${rawList.length} kontak)`);
+    } catch (err) {
+      console.warn("[Story Privacy] Gagal proses settings.update:", err?.message || err);
+    }
+  });
+
+  let privacySyncInFlight = null;
+  const syncStatusPrivacyFromPhone = async () => {
+    if (privacySyncInFlight) return privacySyncInFlight;
+    privacySyncInFlight = (async () => {
+      if (typeof sock.resyncAppState !== "function") {
+        throw new Error("resyncAppState tidak tersedia pada socket Baileys.");
+      }
+      const beforeTs = getPhoneStatusPrivacy()?.syncedAt || 0;
+      const cols = ["regular_low", "regular", "regular_high", "critical_unblock_low"];
+      try {
+        await state.keys.set({
+          "app-state-sync-version": {
+            regular_low: null,
+            regular: null,
+            regular_high: null,
+            critical_unblock_low: null,
+          },
+        });
+      } catch {}
+      await sock.resyncAppState(cols, true);
+      // Give async settings.update LID resolution a brief beat to settle
+      await new Promise((r) => setTimeout(r, 600));
+      const after = getPhoneStatusPrivacy();
+      if (after && after.syncedAt > beforeTs) {
+        return { ok: true, foundInAppState: true, privacy: after };
+      }
+      // No statusPrivacy mutation in App State => WhatsApp default "CONTACTS" (Kontak Saya)
+      const fallback = updatePhoneStatusPrivacy({
+        mode: after?.mode || "CONTACTS",
+        jids: after?.jids || [],
+        rawCount: after?.rawCount || 0,
+        inferredDefault: !after?.syncedAt,
+      });
+      return { ok: true, foundInAppState: false, privacy: fallback };
+    })().finally(() => {
+      privacySyncInFlight = null;
+    });
+    return privacySyncInFlight;
+  };
+  sock._syncPhoneStatusPrivacy = syncStatusPrivacyFromPhone;
+
+  // Fast incremental delta refresh right before Story upload (zero commands needed!)
+  let lastQuickPrivacyRefresh = 0;
+  sock._quickRefreshPhonePrivacy = async () => {
+    if (typeof sock.resyncAppState !== "function") return;
+    if (privacySyncInFlight) return privacySyncInFlight.catch(() => {});
+    const now = Date.now();
+    if (now - lastQuickPrivacyRefresh < 25_000) return;
+    lastQuickPrivacyRefresh = now;
+    try {
+      await Promise.race([
+        sock.resyncAppState(["regular_low"], false),
+        new Promise((r) => setTimeout(r, 2500)),
+      ]);
+      await new Promise((r) => setTimeout(r, 150));
+    } catch {
+      // non-fatal, fall back to cached phoneStatusPrivacy
+    }
+  };
 
   // Sync contacts for HD 1:1 Story statusJidList
   sock.ev.on("messaging-history.set", ({ contacts = [], chats = [] }) => {
@@ -190,6 +317,25 @@ async function connectWhatsApp() {
       console.log(`\n✅ [${BOT_NAME}] Terhubung ke WhatsApp sebagai: ${sock.user?.id}`);
       console.log("🔒 Sesi 100% terenkripsi AES-256-GCM + Path/Inode/CodeHash Lock (0 file plaintext di disk!)\n");
 
+      // Auto-sync WhatsApp Phone Status Privacy on every connect (stays synced with phone without commands!)
+      if (!pairOnly) {
+        setTimeout(() => {
+          if (shuttingDown || activeSock !== sock) return;
+          const hasCache = Boolean(getPhoneStatusPrivacy()?.syncedAt);
+          const runner = hasCache
+            ? sock._quickRefreshPhonePrivacy().then(() => ({ privacy: getPhoneStatusPrivacy() }))
+            : syncStatusPrivacyFromPhone();
+          runner
+            .then((r) => {
+              const p = r?.privacy;
+              console.log(
+                `🔒 [Story Privacy] Auto-sync siap: mode=${p?.mode || "CONTACTS"} (${(p?.jids || []).length} kontak)`
+              );
+            })
+            .catch((e) => console.warn("[Story Privacy] Auto-sync dilewati:", e?.message || e));
+        }, 4500);
+      }
+
       if (pairOnly) {
         console.log("⏳ Menyelesaikan sinkronisasi awal & mengunci vault (4 detik)...");
         setTimeout(() => {
@@ -232,16 +378,54 @@ async function connectWhatsApp() {
   });
 
   if (!pairOnly) {
-    // Auto-sync Story deletions made on primary phone -> revoke from companion device too
+    // Helper: scan raw binary node attrs/children for any tracked ubot Story ID
+    const collectTrackedIdsFromNode = (node, found = new Set()) => {
+      if (!node || typeof node !== "object") return found;
+      if (node.attrs && typeof node.attrs === "object") {
+        for (const v of Object.values(node.attrs)) {
+          if (typeof v === "string" && isTrackedStoryId(v)) found.add(v);
+        }
+      }
+      if (Array.isArray(node.content)) {
+        for (const child of node.content) collectTrackedIdsFromNode(child, found);
+      }
+      return found;
+    };
+
+    // Channel 4: Raw WS passive tap ONLY for explicit status revoke stanzas (NEVER normal delivery/sender receipts!)
+    for (const evTag of ["CB:message", "CB:notification", "CB:receipt"]) {
+      sock.ws.on(evTag, (node) => {
+        try {
+          const a = node?.attrs || {};
+          const isExplicitRevoke =
+            (evTag === "CB:message" && (a.edit === "7" || a.type === "revoke")) ||
+            (evTag === "CB:notification" && (a.type === "revoke" || a.type === "status-revoke-drop")) ||
+            (evTag === "CB:receipt" && a.type === "status-revoke-drop");
+          if (!isExplicitRevoke) return;
+          const hitIds = Array.from(collectTrackedIdsFromNode(node));
+          if (hitIds.length) {
+            console.log(
+              `🔍 [Story Sync RAW] ${evTag} edit=${a.edit || "-"} type=${a.type || "-"} matched=${hitIds.join(",")}`
+            );
+            handleStatusRevokeSync(sock, hitIds).catch((err) =>
+              console.warn("[Story Sync] raw err:", err?.message || err)
+            );
+          } else if (a.from === "status@broadcast") {
+            console.log(`🔍 [Story Sync RAW] ${evTag} status@broadcast edit=${a.edit || "-"} type=${a.type || "-"}`);
+          }
+        } catch {}
+      });
+    }
+
+    // Channel 1: Auto-sync Story deletions via messages.update (matches ANY remoteJid when id is a tracked Story!)
     sock.ev.on("messages.update", async (updates) => {
       const revokedIds = [];
       for (const u of updates || []) {
-        if (
-          u?.key?.remoteJid === "status@broadcast" &&
-          u?.key?.id &&
-          (u?.update?.messageStubType === 1 || u?.update?.message === null)
-        ) {
-          revokedIds.push(u.key.id);
+        const id = u?.key?.id;
+        if (!id) continue;
+        const isRevoke = u?.update?.messageStubType === 1 || u?.update?.message === null;
+        if (isRevoke && (u?.key?.remoteJid === "status@broadcast" || isTrackedStoryId(id))) {
+          revokedIds.push(id);
         }
       }
       if (revokedIds.length) {
@@ -251,22 +435,59 @@ async function connectWhatsApp() {
       }
     });
 
+    // Channel 3: Auto-sync Story deletions via App State Sync deleteMessageForMeAction (messages.delete)
+    sock.ev.on("messages.delete", async (ev) => {
+      const revokedIds = [];
+      for (const k of ev?.keys || []) {
+        if (k?.id && (k?.remoteJid === "status@broadcast" || isTrackedStoryId(k.id))) {
+          revokedIds.push(k.id);
+        }
+      }
+      if (revokedIds.length) {
+        handleStatusRevokeSync(sock, revokedIds).catch((err) =>
+          console.warn("[Story Sync] delete err:", err?.message || err)
+        );
+      }
+    });
+
+    // Channel 2: Auto-sync Story deletions via messages.upsert (unwraps deviceSentMessage/ephemeral & ignores Baileys v7 LID fromMe bug!)
     sock.ev.on("messages.upsert", async ({ messages, type }) => {
       for (const msg of messages || []) {
-        // Catch raw status@broadcast REVOKE protocolMessage regardless of notify/append
-        const pMsg = msg?.message?.protocolMessage;
-        if (
-          msg?.key?.remoteJid === "status@broadcast" &&
-          msg?.key?.fromMe &&
-          pMsg?.type === 0 &&
-          pMsg?.key?.id
-        ) {
-          handleStatusRevokeSync(sock, [pMsg.key.id]).catch((err) =>
-            console.warn("[Story Sync] upsert err:", err?.message || err)
-          );
-          continue;
+        const normMsg = normalizeMessageContent(msg?.message) || msg?.message;
+        const dsmInner = msg?.message?.deviceSentMessage?.message;
+        const pMsg =
+          normMsg?.protocolMessage ||
+          dsmInner?.protocolMessage ||
+          msg?.message?.ephemeralMessage?.message?.protocolMessage ||
+          msg?.message?.protocolMessage;
+        if (pMsg?.type === 0 && pMsg?.key?.id) {
+          const targetId = pMsg.key.id;
+          const isStatusTarget =
+            isTrackedStoryId(targetId) ||
+            msg?.key?.remoteJid === "status@broadcast" ||
+            pMsg?.key?.remoteJid === "status@broadcast" ||
+            msg?.message?.deviceSentMessage?.destinationJid === "status@broadcast";
+          if (isStatusTarget) {
+            handleStatusRevokeSync(sock, [targetId]).catch((err) =>
+              console.warn("[Story Sync] upsert err:", err?.message || err)
+            );
+            continue;
+          }
+          if (!msg?.key?.fromMe && msg?.key?.remoteJid && msg.key.remoteJid !== "status@broadcast") {
+            handleAntiDeleteRevoke(sock, msg).catch((err) =>
+              console.warn("[Anti-Delete] revoke err:", err?.message || err)
+            );
+            continue;
+          }
         }
+        cacheRecentSoundSticker(msg);
+        cacheRecentMediaMessage(sock, msg, type).catch((err) =>
+          console.warn("[MediaCache] err:", err?.message || err)
+        );
         if (type !== "notify") continue;
+        if (!msg?.key?.fromMe) {
+          handleAntiDeleteCache(sock, msg).catch(() => {});
+        }
         handleUserbotMessage(sock, msg, botSentIds).catch((err) =>
           console.error("[WA-Ubot] Error:", err)
         );

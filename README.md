@@ -48,17 +48,42 @@ Includes a zero-dependency pure-JS `stickerPackMessage` builder (`src/stickerPac
 
 ## Quick Start
 
+### 1. Automated Setup & Dependency Check
+```bash
+git clone https://github.com/DwiPrdn/WA-Ubot.git ~/wa-ubot
+cd ~/wa-ubot
+chmod +x install.sh
+./install.sh          # auto-installs FFmpeg, WebP, Node v24 (NVM), npm packages & Baileys patch
+# Or validate an existing installation (read-only):
+./install.sh --check
+```
+
+Manual steps (if preferred):
 ```bash
 cp .env.example .env && chmod 600 .env
 npm install                   # automatically applies Baileys sticker_pack postinstall patch
-./pair.sh 628YOUR_WA_NUMBER
 ```
 
-Install & enable 24/7 background execution (auto-detects existing systemd service name & bridge port conflicts for multi-user VPS hosting):
+### 2. Configure `.env` & Pair WhatsApp
+Fill in `WA_PHONE_NUMBER`, `GEMINI_KEYS`, `WORKER_SECRET` (same secret as Plendes-WA Python worker), and optional `IG_BRIDGE_URL`/`IG_BRIDGE_SECRET` in `.env`, then pair:
+```bash
+./pair.sh 628YOUR_WA_NUMBER
+# Or pair via QR Code:
+./pair.sh --qr
+```
+
+### 3. Run 24/7 with `systemd`
+Install & enable background execution (auto-detects existing systemd service name & bridge port conflicts for multi-user VPS hosting):
 ```bash
 ./setup-service.sh              # interactive (auto-suggests unique name if wa-ubot.service already exists)
 # Or without sudo (user-level systemd):
 ./setup-service.sh --user
 # Or explicit custom name:
 ./setup-service.sh --name wa-ubot-alice -y
+```
+
+Check live logs & validate anytime:
+```bash
+./install.sh --check
+sudo journalctl -u wa-ubot.service -f
 ```
